@@ -1,1 +1,5 @@
+math
+random
+sys
+array
 pygame
