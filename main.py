@@ -1,210 +1,249 @@
-import math
+import asyncio
 import random
-import sys
-from array import array
 
-import pygame
+import flet as ft
 
 
-WIDTH, HEIGHT = 480, 720
-FPS = 60
-GROUND_H = 92
-PLAY_BOTTOM = HEIGHT - GROUND_H
-WHITE = (248, 250, 255)
+WIDTH = 480
+HEIGHT = 720
+GROUND_HEIGHT = 92
+PLAY_BOTTOM = HEIGHT - GROUND_HEIGHT
+BIRD_WIDTH = 38
+BIRD_HEIGHT = 29
 
 
-def make_tone(frequency, duration=0.12, volume=0.22, wave="sine"):
-	"""Create a short sound effect without requiring external audio files."""
-	rate = 22050
-	samples = array("h")
-	for i in range(int(rate * duration)):
-		t = i / rate
-		envelope = min(1.0, t * 35) * max(0.0, 1 - t / duration)
-		phase = 2 * math.pi * frequency * t
-		value = math.sin(phase) if wave == "sine" else (1 if math.sin(phase) >= 0 else -1)
-		samples.append(int(32767 * volume * envelope * value))
-	return pygame.mixer.Sound(buffer=samples.tobytes())
+def main(page: ft.Page):
+    page.title = "Feather Flight"
+    page.padding = 0
+    page.theme_mode = ft.ThemeMode.LIGHT
+    page.bgcolor = "#68C2F5"
 
+    bird_top = (HEIGHT - GROUND_HEIGHT) / 2
+    bird_left = 112
+    velocity = 0.0
+    pipes = []
+    score = 0
+    best = 0
+    level = 1
+    pipe_timer = 0
+    state = "ready"
 
-class Game:
-	def __init__(self):
-		pygame.init()
-		try:
-			pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
-			self.sounds = {
-				"flap": make_tone(620, 0.09, 0.16),
-				"score": make_tone(880, 0.16, 0.2),
-				"hit": make_tone(150, 0.28, 0.24, "square"),
-				"level": make_tone(1040, 0.26, 0.2),
-			}
-		except pygame.error:
-			self.sounds = {}
-		pygame.display.set_caption("Feather Flight")
-		self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
-		self.clock = pygame.time.Clock()
-		self.font = pygame.font.SysFont("arial", 24, bold=True)
-		self.small = pygame.font.SysFont("arial", 17, bold=True)
-		self.big = pygame.font.SysFont("arial", 48, bold=True)
-		self.best = 0
-		self.reset()
+    bird = ft.Container(
+        width=BIRD_WIDTH,
+        height=BIRD_HEIGHT,
+        left=bird_left,
+        top=bird_top,
+        bgcolor="#FFC241",
+        border_radius=18,
+    )
+    score_text = ft.Text(
+        "0",
+        size=48,
+        weight=ft.FontWeight.BOLD,
+        color="#F8FAFF",
+        text_align=ft.TextAlign.CENTER,
+        visible=False,
+    )
+    title_text = ft.Text(
+        "FEATHER FLIGHT",
+        size=40,
+        weight=ft.FontWeight.BOLD,
+        color="#F8FAFF",
+        text_align=ft.TextAlign.CENTER,
+    )
+    instruction_text = ft.Text(
+        "Tap to fly",
+        size=20,
+        color="#F8FAFF",
+        text_align=ft.TextAlign.CENTER,
+    )
+    status_text = ft.Text(
+        "",
+        size=28,
+        weight=ft.FontWeight.BOLD,
+        color="#F8FAFF",
+        text_align=ft.TextAlign.CENTER,
+        visible=False,
+    )
 
-	def reset(self):
-		self.bird = pygame.Rect(112, HEIGHT // 2 - 12, 38, 29)
-		self.velocity = 0.0
-		self.pipes = []
-		self.score = 0
-		self.level = 1
-		self.pipe_timer = 0
-		self.ground_offset = 0
-		self.state = "ready"
-		self.flash = 0
+    sky = ft.Container(
+        width=WIDTH,
+        height=HEIGHT,
+        bgcolor="#68C2F5",
+    )
+    ground = ft.Container(
+        width=WIDTH,
+        height=GROUND_HEIGHT,
+        left=0,
+        top=PLAY_BOTTOM,
+        bgcolor="#71C26E",
+    )
+    game_stack = ft.Stack(
+        width=WIDTH,
+        height=HEIGHT,
+        controls=[sky, ground],
+    )
 
-	def play(self, name):
-		if name in self.sounds:
-			self.sounds[name].play()
+    def level_settings():
+        gap = min(205, 250 - level * 8)
+        interval = max(118, 188 - level * 5)
+        speed = min(4.5, 2.6 + level * 0.13)
+        return gap, interval, speed
 
-	def level_settings(self):
-		return min(205, 250 - self.level * 8), max(118, 188 - self.level * 5), min(4.5, 2.6 + self.level * 0.13)
+    def reset():
+        nonlocal bird_top, bird_left, velocity, pipes, score, level, pipe_timer, state
+        bird_top = (HEIGHT - GROUND_HEIGHT) / 2
+        bird_left = 112
+        velocity = 0.0
+        pipes = []
+        score = 0
+        level = 1
+        pipe_timer = 0
+        state = "ready"
+        bird.left = bird_left
+        bird.top = bird_top
+        score_text.value = "0"
+        status_text.value = ""
+        title_text.visible = True
+        instruction_text.visible = True
+        score_text.visible = False
+        status_text.visible = False
+        game_stack.controls = [sky, ground]
+        game_stack.controls.extend([bird, title_text, instruction_text, score_text, status_text])
 
-	def flap(self):
-		if self.state in ("ready", "over"):
-			if self.state == "over":
-				self.reset()
-			self.state = "playing"
-		if self.state == "playing":
-			self.velocity = -7.2
-			self.play("flap")
+    def spawn_pipe():
+        gap, _, _ = level_settings()
+        center = random.randint(150 + gap // 2, PLAY_BOTTOM - 45 - gap // 2)
+        top_height = center - gap // 2
+        bottom_top = center + gap // 2
+        top_pipe = ft.Container(
+            width=68,
+            height=top_height,
+            left=WIDTH + 10,
+            top=0,
+            bgcolor="#33B15B",
+            border=ft.border.all(3, "#24844C"),
+            border_radius=6,
+        )
+        bottom_pipe = ft.Container(
+            width=68,
+            height=PLAY_BOTTOM - bottom_top,
+            left=WIDTH + 10,
+            top=bottom_top,
+            bgcolor="#33B15B",
+            border=ft.border.all(3, "#24844C"),
+            border_radius=6,
+        )
+        pipes.append({"top": top_pipe, "bottom": bottom_pipe, "x": WIDTH + 10, "scored": False})
+        game_stack.controls.extend([top_pipe, bottom_pipe])
 
-	def spawn_pipe(self):
-		gap, _, _ = self.level_settings()
-		center = random.randint(150 + gap // 2, PLAY_BOTTOM - 45 - gap // 2)
-		self.pipes.append({"x": WIDTH + 10, "center": center, "scored": False})
+    def flap():
+        nonlocal velocity, state, best
+        if state == "over":
+            reset()
+        if state == "ready":
+            state = "playing"
+            title_text.visible = False
+            instruction_text.visible = False
+            score_text.visible = True
+        if state == "playing":
+            velocity = -7.2
 
-	def update(self, dt):
-		if self.state != "playing":
-			return
-		dt = min(dt, 0.035)
-		gap, interval, speed = self.level_settings()
-		self.velocity += 20 * dt
-		self.bird.y += int(self.velocity * dt * 60)
-		self.pipe_timer += dt * 60
-		if self.pipe_timer >= interval:
-			self.pipe_timer = 0
-			self.spawn_pipe()
-		for pipe in self.pipes:
-			pipe["x"] -= speed * dt * 60
-			x = int(pipe["x"])
-			top = pygame.Rect(x, 0, 68, pipe["center"] - gap // 2)
-			bottom = pygame.Rect(x, pipe["center"] + gap // 2, 68, PLAY_BOTTOM - (pipe["center"] + gap // 2))
-			if self.bird.colliderect(top) or self.bird.colliderect(bottom):
-				self.game_over()
-				break
-			if not pipe["scored"] and x + 68 < self.bird.left:
-				pipe["scored"] = True
-				self.score += 1
-				self.play("score")
-				new_level = self.score // 5 + 1
-				if new_level > self.level:
-					self.level = new_level
-					self.play("level")
-		self.pipes = [p for p in self.pipes if p["x"] > -80]
-		if self.bird.top < 0 or self.bird.bottom >= PLAY_BOTTOM:
-			self.game_over()
-		self.ground_offset = (self.ground_offset + speed * dt * 60) % 32
+    def on_tap(_):
+        flap()
+        page.update()
 
-	def game_over(self):
-		if self.state != "playing":
-			return
-		self.state = "over"
-		self.best = max(self.best, self.score)
-		self.flash = 8
-		self.play("hit")
+    def on_keyboard(event: ft.KeyboardEvent):
+        if event.key in ("Space", "Arrow Up"):
+            flap()
+            page.update()
 
-	def draw_background(self):
-		self.screen.fill((104, 194, 245))
-		# Soft sky glow and distant hills
-		pygame.draw.circle(self.screen, (255, 230, 145), (385, 112), 43)
-		for x, y, r in ((70, 126, 27), (99, 125, 35), (128, 131, 24), (280, 203, 23), (308, 194, 34), (339, 205, 22)):
-			pygame.draw.circle(self.screen, (232, 248, 255), (x, y), r)
-		pygame.draw.ellipse(self.screen, (128, 207, 184), (-100, 370, 410, 190))
-		pygame.draw.ellipse(self.screen, (105, 194, 171), (205, 395, 440, 175))
-		pygame.draw.rect(self.screen, (113, 194, 110), (0, PLAY_BOTTOM, WIDTH, GROUND_H))
-		pygame.draw.rect(self.screen, (174, 222, 112), (0, PLAY_BOTTOM, WIDTH, 14))
-		for x in range(-32, WIDTH + 32, 32):
-			xx = int(x - self.ground_offset)
-			pygame.draw.line(self.screen, (94, 169, 92), (xx, PLAY_BOTTOM + 21), (xx + 15, PLAY_BOTTOM + 35), 3)
+    def game_over():
+        nonlocal state, best
+        if state != "playing":
+            return
+        state = "over"
+        best = max(best, score)
+        status_text.value = f"Flight over\nScore {score}  Best {best}\nTap to try again"
+        status_text.visible = True
 
-	def draw_pipe(self, pipe):
-		gap, _, _ = self.level_settings()
-		x = int(pipe["x"])
-		top_h = pipe["center"] - gap // 2
-		bot_y = pipe["center"] + gap // 2
-		green, dark, light = (51, 177, 91), (36, 132, 76), (109, 216, 115)
-		for rect in (pygame.Rect(x + 6, 0, 56, top_h), pygame.Rect(x + 6, bot_y, 56, PLAY_BOTTOM - bot_y)):
-			pygame.draw.rect(self.screen, green, rect, border_radius=5)
-			pygame.draw.rect(self.screen, dark, rect, 3, border_radius=5)
-			pygame.draw.line(self.screen, light, (rect.x + 12, rect.y + (8 if rect.y == 0 else 4)), (rect.x + 12, rect.bottom - 5), 5)
-		for cap in (pygame.Rect(x, top_h - 23, 68, 23), pygame.Rect(x, bot_y, 68, 23)):
-			pygame.draw.rect(self.screen, green, cap, border_radius=5)
-			pygame.draw.rect(self.screen, dark, cap, 3, border_radius=5)
+    async def game_loop():
+        nonlocal bird_top, velocity, pipe_timer, score, level
+        while True:
+            await asyncio.sleep(1 / 60)
+            if state != "playing":
+                page.update()
+                continue
 
-	def text(self, value, font, color, center, shadow=True):
-		if shadow:
-			image = font.render(value, True, (48, 88, 100))
-			self.screen.blit(image, image.get_rect(center=(center[0] + 2, center[1] + 3)))
-		image = font.render(value, True, color)
-		self.screen.blit(image, image.get_rect(center=center))
+            gap, interval, speed = level_settings()
+            velocity += 20 / 60
+            bird_top += int(velocity * 60 / 60)
+            bird.top = bird_top
+            pipe_timer += 60 / 60
 
-	def draw_bird(self):
-		bob = int(math.sin(pygame.time.get_ticks() / 160) * 4) if self.state == "ready" else 0
-		body = self.bird.copy()
-		body.y += bob
-		pygame.draw.ellipse(self.screen, (255, 197, 65), body)
-		pygame.draw.ellipse(self.screen, (224, 139, 49), (body.x + 4, body.y + 15, 19, 10))
-		pygame.draw.circle(self.screen, WHITE, (body.x + 27, body.y + 9), 7)
-		pygame.draw.circle(self.screen, (36, 51, 65), (body.x + 29, body.y + 9), 3)
-		pygame.draw.polygon(self.screen, (255, 119, 65), [(body.right - 2, body.y + 13), (body.right + 11, body.y + 17), (body.right - 2, body.y + 20)])
+            if pipe_timer >= interval:
+                pipe_timer = 0
+                spawn_pipe()
 
-	def draw(self):
-		self.draw_background()
-		for pipe in self.pipes:
-			self.draw_pipe(pipe)
-		self.draw_bird()
-		if self.state == "playing":
-			self.text(str(self.score), self.big, WHITE, (WIDTH // 2, 78))
-			self.text(f"LEVEL {self.level}", self.small, WHITE, (WIDTH - 72, 36))
-		elif self.state == "ready":
-			self.text("FEATHER FLIGHT", self.big, WHITE, (WIDTH // 2, 220))
-			self.text("Tap, click, or press SPACE to fly", self.font, WHITE, (WIDTH // 2, 276))
-			self.text("Pass 5 pipes to reach the next level", self.small, WHITE, (WIDTH // 2, 315))
-		else:
-			shade = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-			shade.fill((20, 36, 54, 100))
-			self.screen.blit(shade, (0, 0))
-			self.text("FLIGHT OVER", self.big, WHITE, (WIDTH // 2, 250))
-			self.text(f"Score  {self.score}     Best  {self.best}", self.font, WHITE, (WIDTH // 2, 310))
-			self.text("Tap or press SPACE to try again", self.small, WHITE, (WIDTH // 2, 363))
-		if self.flash:
-			overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-			overlay.fill((255, 255, 255, 25 * self.flash))
-			self.screen.blit(overlay, (0, 0))
-			self.flash -= 1
-		pygame.display.flip()
+            bird_rect = (bird_left, bird_top, bird_left + BIRD_WIDTH, bird_top + BIRD_HEIGHT)
+            for pipe in pipes:
+                pipe["x"] -= speed
+                pipe["top"].left = pipe["x"]
+                pipe["bottom"].left = pipe["x"]
+                top_pipe = pipe["top"]
+                bottom_pipe = pipe["bottom"]
+                top_rect = (pipe["x"], 0, pipe["x"] + 68, top_pipe.height)
+                bottom_rect = (
+                    pipe["x"],
+                    bottom_pipe.top,
+                    pipe["x"] + 68,
+                    bottom_pipe.top + bottom_pipe.height,
+                )
 
-	def run(self):
-		while True:
-			dt = self.clock.tick(FPS) / 1000
-			for event in pygame.event.get():
-				if event.type == pygame.QUIT:
-					pygame.quit()
-					sys.exit()
-				if event.type == pygame.KEYDOWN and event.key in (pygame.K_SPACE, pygame.K_UP):
-					self.flap()
-				if event.type == pygame.MOUSEBUTTONDOWN:
-					self.flap()
-			self.update(dt)
-			self.draw()
+                bird_left_edge, bird_top_edge, bird_right_edge, bird_bottom_edge = bird_rect
+                if (
+                    bird_left_edge < top_rect[2]
+                    and bird_right_edge > top_rect[0]
+                    and bird_top_edge < top_rect[3]
+                ) or (
+                    bird_left_edge < bottom_rect[2]
+                    and bird_right_edge > bottom_rect[0]
+                    and bird_bottom_edge > bottom_rect[1]
+                ):
+                    game_over()
+                    break
+
+                if not pipe["scored"] and pipe["x"] + 68 < bird_left:
+                    pipe["scored"] = True
+                    score += 1
+                    score_text.value = str(score)
+                    new_level = score // 5 + 1
+                    if new_level > level:
+                        level = new_level
+
+            offscreen = [pipe for pipe in pipes if pipe["x"] <= -80]
+            if offscreen:
+                for pipe in offscreen:
+                    if pipe["top"] in game_stack.controls:
+                        game_stack.controls.remove(pipe["top"])
+                    if pipe["bottom"] in game_stack.controls:
+                        game_stack.controls.remove(pipe["bottom"])
+                pipes[:] = [pipe for pipe in pipes if pipe["x"] > -80]
+
+            if bird_top < 0 or bird_top + BIRD_HEIGHT >= PLAY_BOTTOM:
+                game_over()
+
+            page.update()
+
+    page.on_keyboard_event = on_keyboard
+    game_stack.controls.extend([bird, title_text, instruction_text, score_text, status_text])
+    gesture = ft.GestureDetector(
+        content=ft.SafeArea(game_stack),
+        on_tap_down=on_tap,
+    )
+    page.add(gesture)
+    page.run_task(game_loop)
 
 
 if __name__ == "__main__":
-	Game().run()
+    ft.app(target=main)
